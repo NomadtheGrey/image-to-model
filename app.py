@@ -132,6 +132,35 @@ def on_refresh_history():
     return gr.update(choices=history_files, value=latest)
 
 
+def on_page_load():
+    """Put the newest saved model straight into the preview when the page opens.
+
+    The preview used to start as an empty grey box until the user clicked
+    Load or ran a fresh generation — so anyone reopening the app after a
+    run saw nothing and concluded the app had no preview at all. Now the
+    latest model is in the viewer the moment the page opens. When output/
+    is empty the pane stays empty and the Ready text stays put.
+    """
+    history_files = get_history_files()
+    if not history_files:
+        return None, None, None, gr.update()
+
+    glb_path = str(Path(config.OUTPUT_DIR) / history_files[0])
+    if not os.path.exists(glb_path):
+        return None, None, None, gr.update()
+
+    obj_path = glb_path.replace(".glb", ".obj")
+    if not os.path.exists(obj_path):
+        obj_path = None
+
+    return (
+        glb_path,
+        glb_path,
+        obj_path,
+        f"Previewing saved model: {history_files[0]}",
+    )
+
+
 def create_ui():
     """Build the Gradio UI blocks."""
     custom_css = """
@@ -193,8 +222,9 @@ def create_ui():
             # Right column: 3D Preview and Downloads
             with gr.Column(scale=6):
                 model_preview = gr.Model3D(
-                    label="3D Model Preview",
+                    label="3D Model Preview — drag to orbit, scroll to zoom",
                     interactive=True,
+                    height=480,
                 )
                 with gr.Row():
                     download_glb = gr.File(label="Download .GLB Model", interactive=False)
@@ -216,6 +246,14 @@ def create_ui():
                 load_history_btn = gr.Button("Load Selected Model", variant="secondary")
 
         # Event handlers
+        # Load the newest saved model into the preview as soon as the page
+        # opens — the viewer is never an empty box when a model exists.
+        demo.load(
+            fn=on_page_load,
+            inputs=[],
+            outputs=[model_preview, download_glb, download_obj, status_box],
+        )
+
         generate_btn.click(
             fn=on_generate,
             inputs=[input_image, remove_bg_toggle, foreground_ratio, mc_resolution],
