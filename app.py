@@ -10,6 +10,7 @@ from typing import List
 import gradio as gr
 import config
 import engines
+import photo_texture
 
 
 def get_history_files() -> List[str]:
@@ -19,11 +20,22 @@ def get_history_files() -> List[str]:
     return [f.name for f in glb_files]
 
 
+def sibling_obj_path(glb_path: str):
+    """OBJ twin of a GLB, including a _textured.glb — whose twin is the
+    plain .obj, since the textured version is GLB-only."""
+    stem = glb_path
+    if stem.endswith("_textured.glb"):
+        stem = stem[: -len("_textured.glb")] + ".glb"
+    obj_path = stem.replace(".glb", ".obj")
+    return obj_path if os.path.exists(obj_path) else None
+
+
 def on_generate(
     image_path: str,
     remove_bg: bool,
     foreground_ratio: float,
     mc_resolution: int,
+    project_texture: bool,
     progress=gr.Progress(track_tqdm=True),
 ):
     """Handle generation button click, streaming live status to the UI.
@@ -85,20 +97,55 @@ def on_generate(
         return
 
     glb_path = result["glb_path"]
-    obj_path = glb_path.replace(".glb", ".obj")
-    if not os.path.exists(obj_path):
-        obj_path = None
 
-    filename = os.path.basename(glb_path)
+    # Photo projection: stamp the input photo onto the mesh as a texture
+    # map, so the faces the camera saw get photographic detail instead of
+    # the model's smeared vertex colors. The textured file is a second GLB
+    # next to the plain one; the plain model is always kept. A projection
+    # failure never fails the generation — it just falls back to the plain
+    # model and says so.
+    preview_path = glb_path
+    texture_note = ""
+    if project_texture:
+        input_path = glb_path.replace(".glb", "_input.png")
+        if os.path.exists(input_path):
+            yield (
+                gr.update(),
+                gr.update(),
+                gr.update(),
+                "Projecting your photo onto the model as a texture...",
+                gr.update(),
+            )
+            try:
+                textured_path = glb_path.replace(".glb", "_textured.glb")
+                photo_texture.project_file(glb_path, input_path, textured_path)
+                preview_path = textured_path
+                texture_note = (
+                    f" Textured version: output/{os.path.basename(textured_path)} "
+                    "(your photo's pixels on the front; the unseen back keeps "
+                    "the model's own colors). The plain model is saved too."
+                )
+            except Exception as exc:  # noqa: BLE001 — texture is best-effort
+                print(f"[app] Texture projection failed, keeping plain model: {exc}")
+                texture_note = " (Photo-texture step failed; showing the plain model.)"
+        else:
+            texture_note = " (No input image saved for the texture step; showing the plain model.)"
+
+    obj_path = sibling_obj_path(preview_path)
+
+    filename = os.path.basename(preview_path)
     elapsed = int(time.time() - started)
-    status_msg = f"Done in {elapsed}s! Generated 3D model saved to output/{filename}"
+    status_msg = (
+        f"Done in {elapsed}s! Generated 3D model saved to output/{filename}."
+        f"{texture_note}"
+    )
 
     # Refresh history list
     updated_history = get_history_files()
     yield (
-        glb_path,        # 3D preview
-        glb_path,        # Download GLB
-        obj_path,        # Download OBJ
+        preview_path,    # 3D preview
+        preview_path,    # Download GLB
+        obj_path,        # Download OBJ (plain twin; textured is GLB-only)
         status_msg,      # Status text
         gr.update(choices=updated_history, value=filename),
     )
@@ -113,14 +160,10 @@ def on_select_history(selected_name: str):
     if not os.path.exists(glb_path):
         return None, None, None, f"File not found: {selected_name}"
 
-    obj_path = glb_path.replace(".glb", ".obj")
-    if not os.path.exists(obj_path):
-        obj_path = None
-
     return (
         glb_path,
         glb_path,
-        obj_path,
+        sibling_obj_path(glb_path),
         f"Previewing saved model: {selected_name}",
     )
 
@@ -149,14 +192,10 @@ def on_page_load():
     if not os.path.exists(glb_path):
         return None, None, None, gr.update()
 
-    obj_path = glb_path.replace(".glb", ".obj")
-    if not os.path.exists(obj_path):
-        obj_path = None
-
     return (
         glb_path,
         glb_path,
-        obj_path,
+        sibling_obj_path(glb_path),
         f"Previewing saved model: {history_files[0]}",
     )
 
@@ -191,6 +230,11 @@ def create_ui():
                         label="Remove Background (rembg)",
                         value=config.TRIPOSR_CONFIG.get("default_remove_bg", True),
                         info="Automatically isolates the main object from the background.",
+                    )
+                    texture_toggle = gr.Checkbox(
+                        label="Project photo as texture",
+                        value=True,
+                        info="Stamps your photo's real pixels onto the model as a texture map — a sharp front instead of the model's smeared colors. The unseen back keeps the model's own paint. Saves a _textured.glb next to the plain one.",
                     )
                     with gr.Accordion("Advanced Settings", open=False):
                         foreground_ratio = gr.Slider(
@@ -256,7 +300,7 @@ def create_ui():
 
         generate_btn.click(
             fn=on_generate,
-            inputs=[input_image, remove_bg_toggle, foreground_ratio, mc_resolution],
+            inputs=[input_image, remove_bg_toggle, foreground_ratio, mc_resolution, texture_toggle],
             outputs=[model_preview, download_glb, download_obj, status_box, history_dropdown],
         )
 

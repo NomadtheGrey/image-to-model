@@ -241,9 +241,15 @@ def generate(
         update_progress(0.15, "Removing the background...")
         pil_img = remove_background(pil_img, session)
         pil_img = resize_foreground(pil_img, foreground_ratio)
+        # The exact image the model sees, kept with its alpha: the photo
+        # projection step needs it to stamp the real pixels onto the mesh.
+        # Saved next to the model as model_<ts>_input.png.
+        model_input_rgba = pil_img
         pil_img = fill_background(pil_img)
     else:
         update_progress(0.15, "Preprocessing image (keeping background)...")
+        # No background removal, so the whole frame is the object.
+        model_input_rgba = pil_img.convert("RGBA")
         if pil_img.mode == "RGBA":
             pil_img = fill_background(pil_img)
         else:
@@ -284,6 +290,10 @@ def generate(
     glb_filename = f"model_{timestamp}.glb"
     glb_path = str(output_dir / glb_filename)
     mesh.export(glb_path)
+
+    # The model's input image, for the photo-projection texture step.
+    input_filename = f"model_{timestamp}_input.png"
+    model_input_rgba.save(output_dir / input_filename)
 
     if export_obj:
         obj_filename = f"model_{timestamp}.obj"
